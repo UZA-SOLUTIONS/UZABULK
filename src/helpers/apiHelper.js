@@ -16,12 +16,32 @@ const logger = (...params) => {
   }
 };
 
-const API_REQUEST_TIMEOUT_MS = Number(process.env.REACT_APP_API_TIMEOUT_MS) || 0;
+// Default 25s so intermittent slow/proxy hangs fail fast; callers can still override.
+const API_REQUEST_TIMEOUT_MS = Number(process.env.REACT_APP_API_TIMEOUT_MS) || 25000;
+const API_RETRY_DELAY_MS = 450;
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const isCanceledError = (error) =>
+  axios.isCancel(error)
+  || error?.code === "ERR_CANCELED"
+  || error?.name === "CanceledError"
+  || error?.name === "AbortError";
+
+const isRetryableRequestError = (error) => {
+  if (!error || isCanceledError(error)) return false;
+  const method = String(error?.config?.method || "get").toLowerCase();
+  if (method !== "get") return false;
+  if (error?.config?.__retryCount >= 1) return false;
+  const status = error?.response?.status;
+  if (!error?.response) return true; // network / timeout
+  return status === 408 || status === 429 || status >= 500;
+};
 
 // Create an instance of axios with default settings
 const apiClient = axios.create({
   baseURL: `${API_URL}/api/v1`,
-  ...(API_REQUEST_TIMEOUT_MS > 0 ? { timeout: API_REQUEST_TIMEOUT_MS } : {}),
+  timeout: API_REQUEST_TIMEOUT_MS,
   headers: {
     "Content-Type": "application/json",
   },
@@ -54,56 +74,62 @@ const forceLogoutToSignIn = () => {
   window.location.href = `${ROUTES.HOME}?auth=signin`;
 };
 
+const rejectApiError = (error) => {
+  const suppressGlobalErrorToast = !!error?.config?.suppressGlobalErrorToast;
+  if (isCanceledError(error)) {
+    return Promise.reject(error);
+  }
+
+  const isNetworkError = !error?.response;
+  const responseData = error?.response?.data;
+  const httpStatus = error?.response?.status;
+  const bodyStatusCode = Number(responseData?.status_code);
+  const rawMessage = responseData?.message
+    || error?.message
+    || i18n.t("common.somethingWentWrong");
+  const message = ["VARIATION_IS_REQUIRED", "PRODUCT_VARIATION_IS_INVALID"].includes(String(rawMessage).trim())
+    ? i18n.t("cart.variationRequired")
+    : rawMessage;
+
+  const reqUrl = `${error?.config?.baseURL || ""}${error?.config?.url || ""}`;
+  const isAuthRoute = isAuthCredentialRoute(reqUrl);
+  const hasToken = !!getAuthToken();
+
+  // Prefer session cleanup over toast when the stored token is no longer valid.
+  const shouldForceLogout = !isAuthRoute
+    && hasToken
+    && (
+      httpStatus === 401
+      || bodyStatusCode === 401
+      || isExpiredTokenMessage(message)
+    );
+
+  if (shouldForceLogout) {
+    logger("SESSION EXPIRED — forcing logout ::: ", error);
+    forceLogoutToSignIn();
+    return Promise.reject(responseData || error);
+  }
+
+  // Do not show a global toast for network/timeout/offline failures — callers can handle UX; avoids noisy "check backend" toasts.
+  if (!suppressGlobalErrorToast && !isNetworkError) {
+    toast.error(message);
+  }
+
+  logger("ERROR RESPONSE ::: ", error);
+  return Promise.reject(responseData || error);
+};
+
 // Response interceptor (for handling responses and errors globally)
 apiClient.interceptors.response.use(
   (response) => response.data || null,
-  (error) => {
-    const suppressGlobalErrorToast = !!error?.config?.suppressGlobalErrorToast;
-    const isCanceledRequest = axios.isCancel(error)
-      || error?.code === "ERR_CANCELED"
-      || error?.name === "CanceledError"
-      || error?.name === "AbortError";
-    if (isCanceledRequest) {
-      return Promise.reject(error);
+  async (error) => {
+    const config = error?.config;
+    if (config && isRetryableRequestError(error)) {
+      config.__retryCount = (config.__retryCount || 0) + 1;
+      await sleep(API_RETRY_DELAY_MS);
+      return apiClient.request(config);
     }
-
-    const isNetworkError = !error?.response;
-    const responseData = error?.response?.data;
-    const httpStatus = error?.response?.status;
-    const bodyStatusCode = Number(responseData?.status_code);
-    const rawMessage = responseData?.message
-      || error?.message
-      || i18n.t("common.somethingWentWrong");
-    const message = ["VARIATION_IS_REQUIRED", "PRODUCT_VARIATION_IS_INVALID"].includes(String(rawMessage).trim())
-      ? i18n.t("cart.variationRequired")
-      : rawMessage;
-
-    const reqUrl = `${error?.config?.baseURL || ""}${error?.config?.url || ""}`;
-    const isAuthRoute = isAuthCredentialRoute(reqUrl);
-    const hasToken = !!getAuthToken();
-
-    // Prefer session cleanup over toast when the stored token is no longer valid.
-    const shouldForceLogout = !isAuthRoute
-      && hasToken
-      && (
-        httpStatus === 401
-        || bodyStatusCode === 401
-        || isExpiredTokenMessage(message)
-      );
-
-    if (shouldForceLogout) {
-      logger("SESSION EXPIRED — forcing logout ::: ", error);
-      forceLogoutToSignIn();
-      return Promise.reject(responseData || error);
-    }
-
-    // Do not show a global toast for network/timeout/offline failures — callers can handle UX; avoids noisy "check backend" toasts.
-    if (!suppressGlobalErrorToast && !isNetworkError) {
-      toast.error(message);
-    }
-
-    logger("ERROR RESPONSE ::: ", error);
-    return Promise.reject(responseData || error);
+    return rejectApiError(error);
   }
 );
 

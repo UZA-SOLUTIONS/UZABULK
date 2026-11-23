@@ -182,12 +182,18 @@ export const slice = createSlice({
             .addCase(apiGetProductDetail.pending, (state) => {
                 state.productDetail.isLoading = true;
                 state.productDetail.message = "";
-                state.productDetail.detail = null;
+                // Keep previous detail visible while refetching to avoid empty flash / false errors.
                 state.productDetail.outOfStock = false;
             })
             .addCase(apiGetProductDetail.rejected, (state, action) => {
                 state.productDetail.isLoading = false;
-                state.productDetail.detail = null;
+                if (action.payload?.aborted) {
+                    return;
+                }
+                // Keep prior detail when present so a transient timeout does not blank the PDP.
+                if (!state.productDetail.detail) {
+                    state.productDetail.detail = null;
+                }
                 state.productDetail.message = action.payload || action.error?.message || "Product not found!";
                 state.productDetail.outOfStock = false;
             });

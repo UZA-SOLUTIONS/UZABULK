@@ -195,7 +195,10 @@ export const apiGetProductDetail = createAsyncThunk(
         return cachedDetail;
       }
 
-      const res = await apiGet(`${PRODUCTS.DETAIL}/${encodeURIComponent(normalizedId)}`, restQuery);
+      const res = await apiGet(`${PRODUCTS.DETAIL}/${encodeURIComponent(normalizedId)}`, {
+        ...restQuery,
+        suppressGlobalErrorToast: true,
+      });
       if (res.status === "success") {
         setProductDetailCache(normalizedId, res);
         return res;
@@ -203,6 +206,9 @@ export const apiGetProductDetail = createAsyncThunk(
         throw new Error(res.message);
       }
     } catch (error) {
+      if (isRequestAborted(error)) {
+        return Thunk.rejectWithValue({ aborted: true });
+      }
       const message =
         (typeof error === "string" ? error : "")
         || error?.message
