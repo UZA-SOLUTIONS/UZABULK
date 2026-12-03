@@ -32,7 +32,13 @@ const Productlist = () => {
   const cancelToken = useRef(null);
   const fetchLockRef = useRef(false);
   const previousSearchSessionRef = useRef("");
+  const queryKey = searchParams.toString();
+  const [activeQueryKey, setActiveQueryKey] = useState(null);
   const [isSearchRefreshing, setIsSearchRefreshing] = useState(false);
+
+  const isAwaitingQuery = queryKey !== activeQueryKey;
+  const effectiveIsLoading = isLoading || isAwaitingQuery;
+  const effectiveIsRefreshing = isSearchRefreshing || isAwaitingQuery;
 
   const limit = 32;
   const searchQuery = searchParams.get("search") || "";
@@ -195,21 +201,21 @@ const Productlist = () => {
   };
 
   useEffect(() => {
-    if (!isLoading) {
+    if (!isLoading && !isAwaitingQuery) {
       fetchLockRef.current = false;
       setIsSearchRefreshing(false);
     }
-  }, [isLoading]);
+  }, [isLoading, isAwaitingQuery]);
 
   const handleFetchRequest = useCallback(
     (init = false) => {
       if (fetchLockRef.current) return;
-      if (!init && (!hasMore || isLoading)) return;
+      if (!init && (!hasMore || effectiveIsLoading)) return;
       fetchLockRef.current = true;
       fetchProducts(init);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- fetchProducts reads latest searchParams/skip
-    [hasMore, isLoading, searchParams.toString(), skip]
+    [hasMore, effectiveIsLoading, queryKey, skip]
   );
 
   useEffect(() => {
@@ -219,14 +225,21 @@ const Productlist = () => {
     const hardRefresh = previousSearchSession !== nextSearchSession;
     previousSearchSessionRef.current = nextSearchSession;
 
+    setActiveQueryKey(queryKey);
     setIsSearchRefreshing(true);
     dispatch(clearProductList({
       field: "products",
       keepItems: !hardRefresh,
     }));
     fetchProducts(true, 1);
+
+    return () => {
+      if (cancelToken.current) {
+        cancelToken.current.abort();
+      }
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- refetch when URL filters change
-  }, [searchParams.toString()]);
+  }, [queryKey]);
 
   useEffect(() => {
     const page = "product_list";
@@ -291,7 +304,7 @@ const Productlist = () => {
         <div className="home_discover_browse_outer products_list_browse__outer">
           {!isCategoriesHub ? (
             <h1 className="products_list_browse__page_title" aria-live="polite">
-              {isSearchRefreshing && searchQuery ? t("search.searching") : pageTitle}
+              {effectiveIsRefreshing && searchQuery ? t("search.searching") : pageTitle}
             </h1>
           ) : (
             <h1 className="visually-hidden">{pageTitle}</h1>
@@ -311,8 +324,8 @@ const Productlist = () => {
             <div className="home_discover_browse__body products_list_browse__grid">
               <ProductsListingInfinite
                 items={displayItems}
-                isLoading={isLoading}
-                isRefreshing={isSearchRefreshing}
+                isLoading={effectiveIsLoading}
+                isRefreshing={effectiveIsRefreshing}
                 message={message}
                 hasMore={hasMore}
                 fetchRecords={handleFetchRequest}

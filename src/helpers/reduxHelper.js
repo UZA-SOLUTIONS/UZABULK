@@ -8,6 +8,7 @@ export const paginationInitialState = {
   limit: 10,
   totalPages: 0,
   message: "",
+  activeRequestId: null,
 };
 
 export const paginationInfiniteInitialState = {
@@ -16,10 +17,19 @@ export const paginationInfiniteInitialState = {
   items: [],
   hasMore: true,
   others: null,
+  activeRequestId: null,
+};
+
+const isStaleRequest = (sliceState, action) => {
+  const activeId = sliceState?.activeRequestId;
+  const incomingId = action?.meta?.requestId;
+  return Boolean(activeId && incomingId && activeId !== incomingId);
 };
 
 export const paginateFulfilled = (field) => (state, action) => {
+  if (isStaleRequest(state[field], action)) return;
   state[field].isLoading = false;
+  state[field].activeRequestId = null;
   state[field].items = action.payload.items;
   state[field].total = action.payload.total;
   state[field].skip = action.payload.skip;
@@ -30,21 +40,25 @@ export const paginateFulfilled = (field) => (state, action) => {
 export const paginatePending = (field) => (state, action) => {
   state[field].isLoading = true;
   state[field].message = "";
+  state[field].activeRequestId = action?.meta?.requestId || null;
 };
 
 export const paginateRejected = (field) => (state, action) => {
+  // A newer request is already in flight — ignore this stale abort/failure so loading stays true.
+  if (isStaleRequest(state[field], action)) return;
   if (action.payload?.aborted) {
-    // Aborted requests are replaced by a newer fetch; don't wipe results or show an error.
-    // Still clear loading so unmount/abort without a replacement fetch doesn't stick forever.
     state[field].isLoading = false;
+    state[field].activeRequestId = null;
     return;
   }
   const payloadMessage = typeof action.payload === "string" ? action.payload : action.payload?.message;
   if (payloadMessage && /^cancell?ed$/i.test(String(payloadMessage).trim())) {
     state[field].isLoading = false;
+    state[field].activeRequestId = null;
     return;
   }
   state[field].isLoading = false;
+  state[field].activeRequestId = null;
   state[field].message =
     typeof action.payload === "string"
       ? action.payload
@@ -55,7 +69,9 @@ export const paginateRejected = (field) => (state, action) => {
 };
 
 export const paginateInfiniteFulfilled = (field) => (state, action) => {
+  if (isStaleRequest(state[field], action)) return;
   state[field].isLoading = false;
+  state[field].activeRequestId = null;
   const { items, skip, limit, others = null, hasMore: payloadHasMore } = action.payload;
   const pageItems = Array.isArray(items) ? items : [];
   state[field].items = skip === 1 ? pageItems : [...state[field].items, ...pageItems];

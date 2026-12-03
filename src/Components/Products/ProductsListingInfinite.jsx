@@ -52,13 +52,13 @@ const ProductsListingInfinite = ({
   }, [items]);
 
   useEffect(() => {
-    if (!hasMore || isLoading || typeof fetchRecords !== "function") {
+    if (!hasMore || isLoading || isRefreshing || !items?.length || typeof fetchRecords !== "function") {
       return;
     }
     const fillShortPage = () => {
       const docHeight = document.documentElement.scrollHeight;
       const viewHeight = window.innerHeight;
-      const needsMore = !items?.length || items.length < 24;
+      const needsMore = items.length < 24;
       const now = Date.now();
       if ((needsMore || docHeight <= viewHeight + 120) && now - lastAutoFetchAtRef.current > 650) {
         lastAutoFetchAtRef.current = now;
@@ -68,7 +68,7 @@ const ProductsListingInfinite = ({
     fillShortPage();
     window.addEventListener("resize", fillShortPage);
     return () => window.removeEventListener("resize", fillShortPage);
-  }, [items?.length, hasMore, isLoading, fetchRecords]);
+  }, [items?.length, hasMore, isLoading, isRefreshing, fetchRecords]);
 
   const sortedItems = useMemo(
     () => (showVisualMatch ? visualMatchSort(items) : items),
@@ -104,7 +104,7 @@ const ProductsListingInfinite = ({
     }
   }, [sortedItems, showVisualMatch, showWeakMatches]);
 
-  const showInitialSkeleton = Boolean(isLoading) && !displayItems?.length && !items?.length;
+  const showInitialSkeleton = Boolean(isLoading || isRefreshing) && !displayItems?.length && !items?.length;
   const isRefreshingSearch = Boolean(isRefreshing) && Boolean(items?.length);
 
   if (showInitialSkeleton) {
